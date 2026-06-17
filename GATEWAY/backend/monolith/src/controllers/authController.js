@@ -1,30 +1,30 @@
 const jwt = require('jsonwebtoken');
 const User = require('../models/User');
-const { ApiError } = require('../shared/utils/errorHandler');
+const {
+    BadRequestError,
+    NotFoundError,
+    UnauthorizedError
+} = require('../shared/errors/AppError');
 const { STATUS_CODES, JWT_EXPIRES_IN } = require('../shared/constants');
 
-// Generate JWT Token
+// Generate a signed token that represents the authenticated user.
 const generateToken = (userId) => {
     return jwt.sign({ userId }, process.env.JWT_SECRET, {
         expiresIn: JWT_EXPIRES_IN
     });
 };
 
-// Register new user
+// Register a new user account.
 exports.register = async (req, res, next) => {
     try {
-        const { email, password, name } = req.body;
+        const { email, password, name } = req.validatedBody || req.body;
 
-        // Check if user already exists
         const existingUser = await User.findOne({ email });
         if (existingUser) {
-            throw new ApiError(STATUS_CODES.BAD_REQUEST, 'User already exists with this email');
+            throw new BadRequestError('User already exists with this email');
         }
 
-        // Create new user
         const user = await User.create({ email, password, name });
-
-        // Generate token
         const token = generateToken(user._id);
 
         res.status(STATUS_CODES.CREATED).json({
@@ -43,29 +43,21 @@ exports.register = async (req, res, next) => {
     }
 };
 
-// Login user
+// Authenticate a returning user and issue a fresh token.
 exports.login = async (req, res, next) => {
     try {
-        const { email, password } = req.body;
+        const { email, password } = req.validatedBody || req.body;
 
-        // Validate input
-        if (!email || !password) {
-            throw new ApiError(STATUS_CODES.BAD_REQUEST, 'Please provide email and password');
-        }
-
-        // Find user
         const user = await User.findOne({ email });
         if (!user) {
-            throw new ApiError(STATUS_CODES.UNAUTHORIZED, 'Invalid credentials');
+            throw new UnauthorizedError('Invalid credentials');
         }
 
-        // Check password
         const isPasswordValid = await user.comparePassword(password);
         if (!isPasswordValid) {
-            throw new ApiError(STATUS_CODES.UNAUTHORIZED, 'Invalid credentials');
+            throw new UnauthorizedError('Invalid credentials');
         }
 
-        // Generate token
         const token = generateToken(user._id);
 
         res.status(STATUS_CODES.OK).json({
@@ -84,13 +76,13 @@ exports.login = async (req, res, next) => {
     }
 };
 
-// Get current user profile
+// Return the current user profile without leaking the password hash.
 exports.getProfile = async (req, res, next) => {
     try {
         const user = await User.findById(req.user.id).select('-password');
 
         if (!user) {
-            throw new ApiError(STATUS_CODES.NOT_FOUND, 'User not found');
+            throw new NotFoundError('User not found');
         }
 
         res.status(STATUS_CODES.OK).json({
@@ -102,16 +94,21 @@ exports.getProfile = async (req, res, next) => {
     }
 };
 
-// Update user profile
+// Update editable profile fields.
 exports.updateProfile = async (req, res, next) => {
     try {
-        const { name, email } = req.body;
+        const { name, email } = req.validatedBody || req.body;
+
         const user = await User.findByIdAndUpdate(
             req.user.id,
             { name, email },
             { new: true, runValidators: true }
         ).select('-password');
 
+        if (!user) {
+            throw new NotFoundError('User not found');
+        }
+
         res.status(STATUS_CODES.OK).json({
             success: true,
             data: user
@@ -121,20 +118,19 @@ exports.updateProfile = async (req, res, next) => {
     }
 };
 
-// Change password
+// Change the current password after verifying the existing one.
 exports.changePassword = async (req, res, next) => {
     try {
-        const { currentPassword, newPassword } = req.body;
-
-        if (!currentPassword || !newPassword) {
-            throw new ApiError(STATUS_CODES.BAD_REQUEST, 'Current and new password required');
-        }
+        const { currentPassword, newPassword } = req.validatedBody || req.body;
 
         const user = await User.findById(req.user.id);
-        const isValid = await user.comparePassword(currentPassword);
+        if (!user) {
+            throw new NotFoundError('User not found');
+        }
 
+        const isValid = await user.comparePassword(currentPassword);
         if (!isValid) {
-            throw new ApiError(STATUS_CODES.UNAUTHORIZED, 'Current password is incorrect');
+            throw new UnauthorizedError('Current password is incorrect');
         }
 
         user.password = newPassword;

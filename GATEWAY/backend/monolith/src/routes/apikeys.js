@@ -5,12 +5,13 @@ const router = express.Router();
 
 const apiKeyController = require('../controllers/apiKeyController');
 const { authenticate } = require('../middleware/authMiddleware');
+const { validateApiKey: validateApiKeyBody } = require('../middleware/validation');
 
 // IMPORTANT: Put validate route FIRST to avoid collision with :userId
 router.get('/validate/:apiKey', apiKeyController.validateApiKey);
 
 // Create API key
-router.post('/', authenticate, apiKeyController.createApiKey);
+router.post('/', authenticate, validateApiKeyBody, apiKeyController.createApiKey);
 
 // Get all API keys of logged-in user
 router.get('/:userId', authenticate, apiKeyController.getApiKeys);

@@ -1,5 +1,8 @@
 const Route = require('../models/Route');
-const { ApiError } = require('../shared/utils/errorHandler');
+const {
+    BadRequestError,
+    NotFoundError
+} = require('../shared/errors/AppError');
 const { STATUS_CODES } = require('../shared/constants');
 
 const normalizeRoute = (route) => {
@@ -8,10 +11,10 @@ const normalizeRoute = (route) => {
     return { id: _id, ...rest };
 };
 
-// CREATE ROUTE
+// Create a route that maps gateway traffic to a service.
 exports.createRoute = async (req, res, next) => {
     try {
-        let {
+        const {
             apiKey,
             path,
             method,
@@ -19,13 +22,10 @@ exports.createRoute = async (req, res, next) => {
             destinationPath,
             rateLimit,
             rateLimitPerMinute
-        } = req.body;
+        } = req.validatedBody || req.body;
 
         if (!apiKey || !path || !method || !serviceId) {
-            throw new ApiError(
-                STATUS_CODES.BAD_REQUEST,
-                'apiKey, path, method, and serviceId are required'
-            );
+            throw new BadRequestError('apiKey, path, method, and serviceId are required');
         }
 
         const computedRateLimit = rateLimit || rateLimitPerMinute;
@@ -37,7 +37,7 @@ exports.createRoute = async (req, res, next) => {
             serviceId,
             destinationPath,
             rateLimit: computedRateLimit,
-            userId: req.user.id   // ✅ FIX
+            userId: req.user.id
         });
 
         res.status(STATUS_CODES.CREATED).json({
@@ -49,12 +49,12 @@ exports.createRoute = async (req, res, next) => {
     }
 };
 
-// GET ROUTES
+// Return only active routes for the current user.
 exports.getRoutes = async (req, res, next) => {
     try {
         const { apiKey } = req.query;
 
-        const filter = { userId: req.user.id, isActive: true };   // ✅ FIX
+        const filter = { userId: req.user.id, isActive: true };
         if (apiKey) filter.apiKey = apiKey;
 
         const routes = await Route.find(filter)
@@ -70,7 +70,7 @@ exports.getRoutes = async (req, res, next) => {
     }
 };
 
-// GET SINGLE ROUTE
+// Fetch one route by ID.
 exports.getRoute = async (req, res, next) => {
     try {
         const { id } = req.params;
@@ -81,7 +81,7 @@ exports.getRoute = async (req, res, next) => {
         }).populate('serviceId', 'name');
 
         if (!route) {
-            throw new ApiError(STATUS_CODES.NOT_FOUND, 'Route not found');
+            throw new NotFoundError('Route not found');
         }
 
         res.status(STATUS_CODES.OK).json({
@@ -93,17 +93,15 @@ exports.getRoute = async (req, res, next) => {
     }
 };
 
-// LOOKUP ROUTE (Public/Internal)
+// Public lookup used by the gateway to find the upstream service route.
 exports.lookupRoute = async (req, res, next) => {
     try {
         const { path, method } = req.query;
 
         if (!path || !method) {
-            throw new ApiError(STATUS_CODES.BAD_REQUEST, 'Path and method are required');
+            throw new BadRequestError('Path and method are required');
         }
 
-        // Find route matching path and method
-        // This is a simplified lookup. In a real gateway, you might need regex matching.
         const route = await Route.findOne({
             path,
             method: method.toUpperCase(),
@@ -111,7 +109,7 @@ exports.lookupRoute = async (req, res, next) => {
         }).populate('serviceId');
 
         if (!route) {
-            throw new ApiError(STATUS_CODES.NOT_FOUND, 'Route not found');
+            throw new NotFoundError('Route not found');
         }
 
         res.status(STATUS_CODES.OK).json({
@@ -123,18 +121,19 @@ exports.lookupRoute = async (req, res, next) => {
     }
 };
 
-// UPDATE ROUTE
+// Update route fields while preserving the tenant boundary.
 exports.updateRoute = async (req, res, next) => {
     try {
         const { id } = req.params;
+        const updates = { ...(req.validatedBody || req.body) };
 
-        const updates = req.body;
         if (updates.method) updates.method = updates.method.toUpperCase();
-        if (updates.rateLimitPerMinute)
+        if (updates.rateLimitPerMinute) {
             updates.rateLimit = updates.rateLimitPerMinute;
+        }
 
         const route = await Route.findOneAndUpdate(
-            { _id: id, userId: req.user.id },  // ✅ FIX
+            { _id: id, userId: req.user.id },
             updates,
             { new: true, runValidators: true }
         )
@@ -142,7 +141,7 @@ exports.updateRoute = async (req, res, next) => {
             .lean();
 
         if (!route) {
-            throw new ApiError(STATUS_CODES.NOT_FOUND, 'Route not found');
+            throw new NotFoundError('Route not found');
         }
 
         res.status(STATUS_CODES.OK).json({
@@ -154,18 +153,18 @@ exports.updateRoute = async (req, res, next) => {
     }
 };
 
-// DELETE ROUTE
+// Soft delete keeps historical logs valid.
 exports.deleteRoute = async (req, res, next) => {
     try {
         const { id } = req.params;
 
         const route = await Route.findOneAndUpdate(
-            { _id: id, userId: req.user.id },   // ✅ FIX
+            { _id: id, userId: req.user.id },
             { isActive: false }
         );
 
         if (!route) {
-            throw new ApiError(STATUS_CODES.NOT_FOUND, 'Route not found');
+            throw new NotFoundError('Route not found');
         }
 
         res.status(STATUS_CODES.OK).json({
