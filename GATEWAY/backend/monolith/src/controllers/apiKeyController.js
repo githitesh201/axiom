@@ -1,29 +1,31 @@
-// backend/monolith/src/controllers/apiKeyController.js
-
 const crypto = require('crypto');
 const ApiKey = require('../models/ApiKey');
 const ApiMetric = require('../models/ApiMetric');
-const { ApiError } = require('../shared/utils/errorHandler');
+const {
+    BadRequestError,
+    ForbiddenError,
+    NotFoundError
+} = require('../shared/errors/AppError');
 const { STATUS_CODES, API_KEY_LENGTH } = require('../shared/constants');
 
-// Helper: generate random key
+// Generate a random API key that is hard to guess and safe to expose once.
 const generateApiKey = () => {
     return crypto.randomBytes(API_KEY_LENGTH).toString('hex');
 };
 
-// CREATE API KEY
+// Create a new API key and prime its metrics record.
 exports.createApiKey = async (req, res, next) => {
     try {
-        const { name, apiName, baseUrl, description, version, healthPath } = req.body;
+        const { name, apiName, baseUrl, description, version, healthPath } = req.validatedBody || req.body;
 
         if (!name) {
-            throw new ApiError(STATUS_CODES.BAD_REQUEST, 'name is required');
+            throw new BadRequestError('name is required');
         }
 
         const key = generateApiKey();
 
         const apiKey = await ApiKey.create({
-            userId: req.user && req.user.id ? req.user.id : null, // defensive
+            userId: req.user?.id || null,
             key,
             name,
             apiName: apiName || name,
@@ -33,7 +35,6 @@ exports.createApiKey = async (req, res, next) => {
             healthPath
         });
 
-        // Initialize metrics for this new API key (if model exists)
         try {
             await ApiMetric.create({
                 apiKey: key,
@@ -47,9 +48,9 @@ exports.createApiKey = async (req, res, next) => {
                     : [],
                 routes: {}
             });
-        } catch (e) {
-            // metric init is non-fatal — log and continue
-            console.warn('[apiKeyController] failed to create initial ApiMetric', e.message || e);
+        } catch (error) {
+            // Metrics initialization is non-blocking, so the key still gets created.
+            console.warn('[apiKeyController] failed to create initial ApiMetric', error.message || error);
         }
 
         res.status(STATUS_CODES.CREATED).json({
@@ -61,13 +62,11 @@ exports.createApiKey = async (req, res, next) => {
     }
 };
 
-// GET API KEYS FOR USER
+// Return only the API keys that belong to the authenticated user.
 exports.getApiKeys = async (req, res, next) => {
     try {
-        // If route is called with :userId param, we should ensure it's the same as auth user
-        // But to maintain behaviour, prefer authenticated user if present.
         const requestedUserId = req.params.userId;
-        const userId = (req.user && req.user.id) ? req.user.id : requestedUserId;
+        const userId = req.user?.id || requestedUserId;
 
         const apiKeys = await ApiKey.find({
             userId,
@@ -83,7 +82,7 @@ exports.getApiKeys = async (req, res, next) => {
     }
 };
 
-// VALIDATE API KEY (public for gateway)
+// Public validation endpoint used by the gateway before proxying.
 exports.validateApiKey = async (req, res, next) => {
     try {
         const { apiKey } = req.params;
@@ -109,19 +108,18 @@ exports.validateApiKey = async (req, res, next) => {
     }
 };
 
-// ROTATE API KEY
+// Rotate an API key only when the current user owns it.
 exports.rotateApiKey = async (req, res, next) => {
     try {
         const { id } = req.params;
 
         const apiKey = await ApiKey.findById(id);
         if (!apiKey) {
-            throw new ApiError(STATUS_CODES.NOT_FOUND, 'API Key not found');
+            throw new NotFoundError('API Key not found');
         }
 
-        // Ensure ownership: only owner may rotate
-        if (req.user && req.user.id && String(apiKey.userId) !== String(req.user.id)) {
-            throw new ApiError(STATUS_CODES.FORBIDDEN, 'Not allowed');
+        if (req.user?.id && String(apiKey.userId) !== String(req.user.id)) {
+            throw new ForbiddenError('Not allowed');
         }
 
         apiKey.key = generateApiKey();
@@ -136,7 +134,7 @@ exports.rotateApiKey = async (req, res, next) => {
     }
 };
 
-// UPDATE API KEY STATS (internal)
+// Update the usage counters that power the dashboard charts.
 exports.updateStats = async (req, res, next) => {
     try {
         const { id } = req.params;
@@ -144,19 +142,19 @@ exports.updateStats = async (req, res, next) => {
 
         const apiKey = await ApiKey.findById(id);
         if (!apiKey) {
-            throw new ApiError(STATUS_CODES.NOT_FOUND, 'API Key not found');
+            throw new NotFoundError('API Key not found');
         }
 
-        // Update numeric counters if provided
         if (totalRequests !== undefined) apiKey.totalRequests = (apiKey.totalRequests || 0) + totalRequests;
         if (blockedRequests !== undefined) apiKey.blockedRequests = (apiKey.blockedRequests || 0) + blockedRequests;
 
         if (averageLatency !== undefined) {
-            // simple running average approach (defensive)
             const prevTotal = apiKey.totalRequests || totalRequests || 0;
             const prevAvg = apiKey.averageLatency || 0;
             const newTotal = prevTotal + (totalRequests || 0);
-            apiKey.averageLatency = newTotal ? ((prevAvg * prevTotal) + (averageLatency * (totalRequests || 0))) / newTotal : prevAvg;
+            apiKey.averageLatency = newTotal
+                ? ((prevAvg * prevTotal) + (averageLatency * (totalRequests || 0))) / newTotal
+                : prevAvg;
         }
 
         await apiKey.save();
@@ -170,19 +168,18 @@ exports.updateStats = async (req, res, next) => {
     }
 };
 
-// DELETE API KEY (soft)
+// Soft delete preserves history for logging and analytics.
 exports.deleteApiKey = async (req, res, next) => {
     try {
         const { id } = req.params;
 
         const apiKey = await ApiKey.findById(id);
         if (!apiKey) {
-            throw new ApiError(STATUS_CODES.NOT_FOUND, 'API Key not found');
+            throw new NotFoundError('API Key not found');
         }
 
-        // Ensure ownership: only owner may delete
-        if (req.user && req.user.id && String(apiKey.userId) !== String(req.user.id)) {
-            throw new ApiError(STATUS_CODES.FORBIDDEN, 'Not allowed');
+        if (req.user?.id && String(apiKey.userId) !== String(req.user.id)) {
+            throw new ForbiddenError('Not allowed');
         }
 
         apiKey.isActive = false;

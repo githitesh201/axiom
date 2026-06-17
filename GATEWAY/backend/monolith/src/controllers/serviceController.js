@@ -1,19 +1,17 @@
 const Service = require('../models/Service');
-const { ApiError } = require('../shared/utils/errorHandler');
-const { STATUS_CODES } = require('../shared/constants');
+const {
+    BadRequestError,
+    NotFoundError
+} = require('../shared/errors/AppError');
+const { STATUS_CODES, SERVICE_STATUS } = require('../shared/constants');
 
-// -------------------------------
-// CREATE SERVICE
-// -------------------------------
+// Create a service that belongs to the authenticated user.
 exports.createService = async (req, res, next) => {
     try {
-        const { apiKey, name, baseUrl, description, healthPath } = req.body;
+        const { apiKey, name, baseUrl, description, healthPath } = req.validatedBody || req.body;
 
         if (!apiKey || !name || !baseUrl) {
-            throw new ApiError(
-                STATUS_CODES.BAD_REQUEST,
-                'apiKey, name and baseUrl are required'
-            );
+            throw new BadRequestError('apiKey, name and baseUrl are required');
         }
 
         const service = await Service.create({
@@ -22,8 +20,8 @@ exports.createService = async (req, res, next) => {
             baseUrl,
             healthPath: healthPath || '/',
             description,
-            status: 'UNKNOWN',
-            userId: req.user.id // important for isolation!
+            status: SERVICE_STATUS.UP,
+            userId: req.user.id
         });
 
         res.status(STATUS_CODES.CREATED).json({
@@ -35,9 +33,7 @@ exports.createService = async (req, res, next) => {
     }
 };
 
-// -------------------------------
-// GET ALL SERVICES (USER-ISOLATED)
-// -------------------------------
+// Return all services for the current user.
 exports.getServices = async (req, res, next) => {
     try {
         const { apiKey } = req.query;
@@ -56,9 +52,7 @@ exports.getServices = async (req, res, next) => {
     }
 };
 
-// -------------------------------
-// GET SERVICE BY ID (MISSING FUNCTION — FIXED)
-// -------------------------------
+// Fetch one service by ID while preserving tenant isolation.
 exports.getServiceById = async (req, res, next) => {
     try {
         const { id } = req.params;
@@ -69,10 +63,7 @@ exports.getServiceById = async (req, res, next) => {
         });
 
         if (!service) {
-            throw new ApiError(
-                STATUS_CODES.NOT_FOUND,
-                'Service not found'
-            );
+            throw new NotFoundError('Service not found');
         }
 
         res.status(STATUS_CODES.OK).json({
@@ -84,24 +75,20 @@ exports.getServiceById = async (req, res, next) => {
     }
 };
 
-// -------------------------------
-// UPDATE SERVICE
-// -------------------------------
+// Update a service with Mongoose validators enabled.
 exports.updateService = async (req, res, next) => {
     try {
         const { id } = req.params;
+        const updates = req.validatedBody || req.body;
 
         const service = await Service.findOneAndUpdate(
             { _id: id, userId: req.user.id },
-            req.body,
+            updates,
             { new: true, runValidators: true }
         );
 
         if (!service) {
-            throw new ApiError(
-                STATUS_CODES.NOT_FOUND,
-                'Service not found'
-            );
+            throw new NotFoundError('Service not found');
         }
 
         res.status(STATUS_CODES.OK).json({
@@ -113,9 +100,7 @@ exports.updateService = async (req, res, next) => {
     }
 };
 
-// -------------------------------
-// DELETE SERVICE
-// -------------------------------
+// Soft-delete is intentionally not used here because services can be recreated.
 exports.deleteService = async (req, res, next) => {
     try {
         const { id } = req.params;
@@ -126,10 +111,7 @@ exports.deleteService = async (req, res, next) => {
         });
 
         if (!service) {
-            throw new ApiError(
-                STATUS_CODES.NOT_FOUND,
-                'Service not found'
-            );
+            throw new NotFoundError('Service not found');
         }
 
         res.status(STATUS_CODES.OK).json({

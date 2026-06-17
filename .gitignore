@@ -17,6 +17,8 @@ dist/
 build/
 out/
 *.log
+*.tsbuildinfo
+Axiom_MERN_Interview_Guide.pdf
 
 # IDE
 .vscode/

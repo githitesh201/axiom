@@ -1,71 +1,88 @@
-const Joi = require('joi');
-const { ApiError } = require('../shared/utils/errorHandler');
-const { STATUS_CODES } = require('../shared/constants');
+const { z } = require('zod');
+const { ValidationError } = require('../shared/errors/AppError');
 
-/**
- * Joi validation schemas for different entities
- */
+// Central schemas keep request validation consistent across the monolith.
+const serviceSchema = z.object({
+    apiKey: z.string().min(1, 'API key is required'),
+    name: z.string().min(3, 'Service name must be at least 3 characters').max(100),
+    baseUrl: z.string().url('baseUrl must be a valid URL'),
+    description: z.string().max(500).optional().or(z.literal('')),
+    healthPath: z.string().startsWith('/').optional(),
+    status: z.enum(['UP', 'DOWN', 'UNKNOWN']).optional(),
+    avgLatency: z.number().nonnegative().optional()
+}).strip();
 
-// Service validation schema
-const serviceSchema = Joi.object({
-    name: Joi.string().min(3).max(100).required(),
-    baseUrl: Joi.string().uri().required(),
-    description: Joi.string().max(500).allow(''),
-    status: Joi.string().valid('UP', 'DOWN').default('UP'),
-    avgLatency: Joi.number().min(0)
-});
+const routeSchema = z.object({
+    apiKey: z.string().min(1, 'API key is required'),
+    path: z.string().startsWith('/'),
+    method: z.enum(['GET', 'POST', 'PUT', 'DELETE', 'PATCH']),
+    serviceId: z.string().min(1, 'serviceId is required'),
+    destinationPath: z.string().startsWith('/').optional(),
+    isActive: z.boolean().optional(),
+    rateLimit: z.coerce.number().int().min(1).max(10000).optional(),
+    rateLimitPerMinute: z.coerce.number().int().min(1).max(10000).optional()
+}).strip();
 
-// Route validation schema
-const routeSchema = Joi.object({
-    path: Joi.string().pattern(/^\//).required().messages({
-        'string.pattern.base': 'Path must start with /'
-    }),
-    method: Joi.string().valid('GET', 'POST', 'PUT', 'DELETE', 'PATCH').required(),
-    serviceId: Joi.string().required(),
-    destinationPath: Joi.string().pattern(/^\//),
-    isActive: Joi.boolean().default(true),
-    rateLimit: Joi.number().min(1).max(10000).default(100)
-});
+const apiKeySchema = z.object({
+    name: z.string().min(3, 'API key name must be at least 3 characters').max(100),
+    apiName: z.string().min(1).max(100).optional(),
+    baseUrl: z.string().url('baseUrl must be a valid URL').optional(),
+    description: z.string().max(500).optional().or(z.literal('')),
+    version: z.string().max(50).optional(),
+    healthPath: z.string().startsWith('/').optional()
+}).strip();
 
-// API Key validation schema
-const apiKeySchema = Joi.object({
-    userId: Joi.string().required(),
-    name: Joi.string().min(3).max(100).required()
-});
+const rateLimitSchema = z.object({
+    apiKey: z.string().min(1),
+    routeId: z.string().min(1),
+    limit: z.coerce.number().int().min(1).max(10000)
+}).strip();
 
-// Rate Limit validation schema
-const rateLimitSchema = Joi.object({
-    apiKey: Joi.string().required(),
-    routeId: Joi.string().required(),
-    limit: Joi.number().min(1).max(10000).required()
-});
+const authRegisterSchema = z.object({
+    email: z.string().email('Please provide a valid email'),
+    password: z.string().min(6, 'Password must be at least 6 characters'),
+    name: z.string().min(2, 'Name is required').max(100)
+}).strip();
 
-/**
- * Middleware factory to validate request body
- * @param {Joi.Schema} schema - Joi validation schema
- * @returns {Function} Express middleware
- */
-const validate = (schema) => {
+const authLoginSchema = z.object({
+    email: z.string().email('Please provide a valid email'),
+    password: z.string().min(1, 'Password is required')
+}).strip();
+
+const passwordChangeSchema = z.object({
+    currentPassword: z.string().min(1, 'Current password is required'),
+    newPassword: z.string().min(6, 'New password must be at least 6 characters')
+}).strip();
+
+const profileUpdateSchema = z.object({
+    name: z.string().min(2).max(100).optional(),
+    email: z.string().email('Please provide a valid email').optional()
+}).strip();
+
+const settingsSchema = z.record(z.any());
+
+const makeValidator = (schema, source = 'body') => {
     return (req, res, next) => {
-        const { error, value } = schema.validate(req.body, {
-            abortEarly: false,
-            stripUnknown: true
-        });
+        const parsed = schema.safeParse(req[source]);
 
-        if (error) {
-            const errorMessage = error.details.map(d => d.message).join(', ');
-            return next(new ApiError(STATUS_CODES.BAD_REQUEST, errorMessage));
+        if (!parsed.success) {
+            return next(new ValidationError('Validation failed', parsed.error.flatten()));
         }
 
-        req.validatedBody = value;
+        req.validatedBody = parsed.data;
         next();
     };
 };
 
 module.exports = {
-    validateService: validate(serviceSchema),
-    validateRoute: validate(routeSchema),
-    validateApiKey: validate(apiKeySchema),
-    validateRateLimit: validate(rateLimitSchema),
-    validate
+    validateService: makeValidator(serviceSchema),
+    validateRoute: makeValidator(routeSchema),
+    validateApiKey: makeValidator(apiKeySchema),
+    validateRateLimit: makeValidator(rateLimitSchema),
+    validateRegister: makeValidator(authRegisterSchema),
+    validateLogin: makeValidator(authLoginSchema),
+    validatePasswordChange: makeValidator(passwordChangeSchema),
+    validateProfileUpdate: makeValidator(profileUpdateSchema),
+    validateSettings: makeValidator(settingsSchema),
+    makeValidator
 };
